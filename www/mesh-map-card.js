@@ -788,11 +788,11 @@ class MeshMapCard extends HTMLElement {
           return;
         }
         const props = features[0].properties;
-        // Highlight the pin, then let Home Assistant open its usual entity
-        // dialog - the same one any HA card shows. The in-card panel would be a
-        // duplicate of it, so it stays hidden for pin clicks.
+        // Highlight the pin. MeshMonitor nodes open their Home Assistant device
+        // page directly; phones/people keep the standard entity dialog.
         this._select(props, { panel: false });
-        this._openMoreInfo(props.id);
+        if (props.mesh) this._openDevice(props.id);
+        else this._openMoreInfo(props.id);
       });
 
       // Defensive: style.load can fire before handlers are attached in some
@@ -848,6 +848,47 @@ class MeshMapCard extends HTMLElement {
         composed: true,
       }),
     );
+  }
+
+  /**
+   * Open the standard Home Assistant device page for a MeshMonitor node.
+   *
+   * The map marker is a device_tracker entity, so the default click target is
+   * the entity dialog. The node itself is the useful destination: resolve the
+   * entity's device_id (frontend registry data, falling back to the registry
+   * websocket) and navigate to /config/devices/device/<id>.
+   */
+  _openDevice(entityId) {
+    if (!entityId) return;
+    const deviceId = this._hass?.entities?.[entityId]?.device_id;
+    if (deviceId) {
+      this._navigateToDevice(deviceId);
+      return;
+    }
+    const callWS = this._hass?.callWS;
+    if (!callWS) {
+      this._openMoreInfo(entityId);
+      return;
+    }
+    callWS
+      .call(this._hass, { type: 'config/entity_registry/get', entity_id: entityId })
+      .then((entry) => {
+        if (entry?.device_id) this._navigateToDevice(entry.device_id);
+        else this._openMoreInfo(entityId);
+      })
+      .catch(() => this._openMoreInfo(entityId));
+  }
+
+  _navigateToDevice(deviceId) {
+    if (!deviceId) return;
+    const path = `/config/devices/device/${deviceId}`;
+    try {
+      history.pushState(null, '', path);
+      window.dispatchEvent(new CustomEvent('location-changed', { detail: { replace: false } }));
+    } catch (error) {
+      console.warn('mesh-map: device navigation failed', error);
+      window.location.href = path;
+    }
   }
 
   _select(props, options = {}) {
@@ -1436,6 +1477,7 @@ class MeshMapCard extends HTMLElement {
             name: entry.name,
             state: entry.state,
             kind: entry.group,
+            mesh: entry.mesh ? 1 : 0,
             color: colorFor(entry.id),
             glyph: glyphFor(entry, this.config.glyphs),
             icon: entry.icon,
